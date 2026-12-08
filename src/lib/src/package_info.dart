@@ -2,4 +2,4 @@
 const String packageName = 'ar_rest_api_client';
 
 /// Version of this package, kept in sync with `pubspec.yaml`.
-const String packageVersion = '0.0.4';
+const String packageVersion = '0.0.5';
