@@ -52,6 +52,27 @@ api.close();
 - One sealed error model (unreachable, timeout, unauthorized, rate limited, ...) that apps map to their own messages.
 - Secrets are never logged.
 
+### WebSocket
+
+```dart
+final socket = RestWebSocket(
+  uri: Uri.parse('ws://printer.local:7125/websocket'),
+  auth: ApiKeyAuth.header(apiKey),
+  pingInterval: const Duration(seconds: 30),
+  pingMessage: () => {'action': 'ping'},
+  commandsOnConnect: () => [
+    {'jsonrpc': '2.0', 'method': 'printer.objects.subscribe', 'id': 1},
+  ],
+);
+socket.json.listen(handleMessage);
+socket.states.listen((state) => print(state.name));
+await socket.connect();
+// ...
+await socket.close();
+```
+
+After a lost connection the socket reconnects with exponential backoff (`ReconnectPolicy`, unlimited by default), authenticates again and resends `commandsOnConnect`. Browsers cannot send handshake headers, so use query authentication on the web. In tests, pass `FakeWebSocketServer().connect` from `package:ar_rest_api_client/testing.dart` as `connector`.
+
 ### Testing with fixtures
 
 `package:ar_rest_api_client/testing.dart` answers requests from JSON fixture files and records anonymised fixtures from a real server:

@@ -1,3 +1,13 @@
+## 0.0.7
+
+- `RestWebSocket`: header or query authentication (applied on every
+  connect), raw and JSON message streams, `send` (JSON for non-strings),
+  optional keep-alive (`pingInterval`, `pingMessage`), `commandsOnConnect`,
+  automatic reconnect with backoff (`ReconnectPolicy`), state stream and
+  clean `close`. Handshake headers on VM/Flutter native; browsers need query
+  authentication.
+- `FakeWebSocketServer` in `package:ar_rest_api_client/testing.dart`.
+
 ## 0.0.6
 
 - `package:ar_rest_api_client/testing.dart` (VM tests): `Fixture`,
