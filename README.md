@@ -73,6 +73,22 @@ await socket.close();
 
 After a lost connection the socket reconnects with exponential backoff (`ReconnectPolicy`, unlimited by default), authenticates again and resends `commandsOnConnect`. Browsers cannot send handshake headers, so use query authentication on the web. In tests, pass `FakeWebSocketServer().connect` from `package:ar_rest_api_client/testing.dart` as `connector`.
 
+### Self-signed certificates and the local network
+
+```dart
+// Plain HTTP only inside the LAN.
+if (!LocalNetwork.allowsUri(uri)) throw ArgumentError('Use HTTPS');
+
+// Show the fingerprint, let the user confirm it, then pin it.
+final certificate = await fetchCertificate(uri);
+final api = RestApiClient(
+  baseUri: uri,
+  httpClient: createPinnedClient(certificate.sha256),
+);
+```
+
+A pinned client accepts the pinned certificate and CA-signed ones, nothing else: there is no "trust all". `RestWebSocket(certificateSha256: ...)` pins `wss://` the same way. Browsers handle certificates themselves, so pinning is not available on the web (`certificatePinningSupported` is `false`).
+
 ### Testing with fixtures
 
 `package:ar_rest_api_client/testing.dart` answers requests from JSON fixture files and records anonymised fixtures from a real server:
