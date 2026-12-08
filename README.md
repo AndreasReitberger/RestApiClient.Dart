@@ -29,6 +29,20 @@ dependencies:
       ref: main
 ```
 
+### Example
+
+```dart
+final api = RestApiClient(
+  baseUri: Uri.parse('http://printer.local:7125'),
+  defaultHeaders: {'x-api-key': apiKey},
+);
+final response = await api.get('/server/files/list', query: {'root': 'gcodes'});
+if (response.isSuccess) {
+  final files = response.decodeObject((json) => json['result'] as List);
+}
+api.close();
+```
+
 ## Design
 
 - Pure Dart on top of `package:http` and `package:web_socket_channel`, no Flutter dependency.

@@ -6,3 +6,10 @@
 library;
 
 export 'src/package_info.dart';
+export 'src/rest_api_client.dart';
+export 'src/rest_body.dart';
+export 'src/rest_file.dart';
+export 'src/rest_hook.dart';
+export 'src/rest_method.dart';
+export 'src/rest_request.dart';
+export 'src/rest_response.dart';
