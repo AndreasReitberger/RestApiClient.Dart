@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:ar_rest_api_client/src/package_info.dart';
+import 'package:ar_rest_api_client/src/rest_auth.dart';
 import 'package:ar_rest_api_client/src/rest_body.dart';
 import 'package:ar_rest_api_client/src/rest_file.dart';
 import 'package:ar_rest_api_client/src/rest_hook.dart';
@@ -31,6 +32,7 @@ class RestApiClient {
     this.timeout = const Duration(seconds: 30),
     String? userAgent,
     List<RestHook> hooks = const [],
+    this.auth,
   }) : _http = httpClient ?? http.Client(),
        _ownsHttpClient = httpClient == null,
        defaultHeaders = Map.unmodifiable({
@@ -51,6 +53,13 @@ class RestApiClient {
 
   /// Observers for requests and responses.
   final List<RestHook> hooks;
+
+  /// Authentication applied to every request, `null` for none.
+  ///
+  /// Can be replaced at any time, for example after a login. After a `401`
+  /// response the client calls [RestAuth.refresh] and, if it returns `true`,
+  /// sends the request once more (not for uploads of stream files).
+  RestAuth? auth;
 
   final http.Client _http;
   final bool _ownsHttpClient;
@@ -188,13 +197,17 @@ class RestApiClient {
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
-  }) {
-    final request = _describe(method, path, query, headers, body);
-    final httpRequest = http.Request(method.verb, request.uri)
-      ..headers.addAll(request.headers);
-    if (body != null) httpRequest.bodyBytes = body.encode();
-    return _sendAndRead(request, httpRequest, timeout);
-  }
+  }) => _execute(
+    method,
+    path,
+    query,
+    headers,
+    body,
+    timeout,
+    (request) => http.Request(method.verb, request.uri)
+      ..headers.addAll(request.headers)
+      ..bodyBytes = body?.encode() ?? Uint8List(0),
+  );
 
   /// Uploads [files] and [fields] as `multipart/form-data`.
   Future<RestResponse> upload(
@@ -205,23 +218,28 @@ class RestApiClient {
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
-  }) {
-    final request = _describe(method, path, query, headers, null);
-    final httpRequest = http.MultipartRequest(method.verb, request.uri)
+  }) => _execute(
+    method,
+    path,
+    query,
+    headers,
+    null,
+    timeout,
+    (request) => http.MultipartRequest(method.verb, request.uri)
       ..headers.addAll(request.headers)
       ..fields.addAll(fields)
       ..files.addAll([
         for (final f in files)
           http.MultipartFile(
             f.field,
-            f.stream,
+            f.openRead(),
             f.length,
             filename: f.filename,
             contentType: http.MediaType.parse(f.contentType),
           ),
-      ]);
-    return _sendAndRead(request, httpRequest, timeout);
-  }
+      ]),
+    repeatable: files.every((f) => f.isRepeatable),
+  );
 
   /// Downloads [path] into memory, reporting progress to [onProgress].
   ///
@@ -273,11 +291,18 @@ class RestApiClient {
     Map<String, String>? headers,
     Duration? timeout,
   }) async {
-    final request = _describe(method, path, query, headers, body);
-    final httpRequest = http.Request(method.verb, request.uri)
-      ..headers.addAll(request.headers);
-    if (body != null) httpRequest.bodyBytes = body.encode();
-    final streamed = await _sendRaw(request, httpRequest, timeout);
+    http.BaseRequest build(RestRequest request) =>
+        http.Request(method.verb, request.uri)
+          ..headers.addAll(request.headers)
+          ..bodyBytes = body?.encode() ?? Uint8List(0);
+    var request = await _prepare(method, path, query, headers, body);
+    var streamed = await _sendRaw(request, build(request), timeout);
+    final auth = this.auth;
+    if (streamed.statusCode == 401 && auth != null && await auth.refresh()) {
+      await streamed.stream.drain<void>();
+      request = await _prepare(method, path, query, headers, body);
+      streamed = await _sendRaw(request, build(request), timeout);
+    }
     return RestStreamResponse(
       request: request,
       statusCode: streamed.statusCode,
@@ -296,23 +321,61 @@ class RestApiClient {
     if (_ownsHttpClient) _http.close();
   }
 
-  RestRequest _describe(
+  Future<RestResponse> _execute(
     RestMethod method,
     String path,
     Map<String, Object?>? query,
     Map<String, String>? headers,
     RestBody? body,
-  ) {
+    Duration? timeout,
+    http.BaseRequest Function(RestRequest request) build, {
+    bool repeatable = true,
+  }) async {
+    var request = await _prepare(method, path, query, headers, body);
+    var response = await _sendAndRead(request, build(request), timeout);
+    final auth = this.auth;
+    if (response.statusCode == 401 &&
+        auth != null &&
+        repeatable &&
+        await auth.refresh()) {
+      request = await _prepare(method, path, query, headers, body);
+      response = await _sendAndRead(request, build(request), timeout);
+    }
+    return response;
+  }
+
+  Future<RestRequest> _prepare(
+    RestMethod method,
+    String path,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    RestBody? body,
+  ) async {
     if (_closed) throw StateError('RestApiClient was closed');
+    final merged = <String, String>{
+      ...defaultHeaders,
+      'content-type': ?body?.contentType,
+      for (final e in (headers ?? const {}).entries)
+        e.key.toLowerCase(): e.value,
+    };
+    var uri = resolve(path, query);
+    final auth = this.auth;
+    if (auth != null) {
+      final context = RestAuthContext(uri: uri, headers: merged);
+      await auth.apply(context);
+      if (context.queryParameters.isNotEmpty) {
+        uri = uri.replace(
+          queryParameters: {
+            ...uri.queryParametersAll,
+            ...context.queryParameters,
+          },
+        );
+      }
+    }
     return RestRequest(
       method: method,
-      uri: resolve(path, query),
-      headers: Map.unmodifiable({
-        ...defaultHeaders,
-        'content-type': ?body?.contentType,
-        for (final e in (headers ?? const {}).entries)
-          e.key.toLowerCase(): e.value,
-      }),
+      uri: uri,
+      headers: Map.unmodifiable(merged),
       body: body,
     );
   }
@@ -365,6 +428,7 @@ class RestApiClient {
   }
 
   void _notifyResponse(RestResponse response, Duration elapsed) {
+    auth?.onResponse(response);
     for (final hook in hooks) {
       hook.onResponse(response, elapsed);
     }

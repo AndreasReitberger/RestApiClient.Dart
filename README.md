@@ -34,7 +34,7 @@ dependencies:
 ```dart
 final api = RestApiClient(
   baseUri: Uri.parse('http://printer.local:7125'),
-  defaultHeaders: {'x-api-key': apiKey},
+  auth: ApiKeyAuth.header(apiKey), // or BearerAuth, TokenRefreshAuth, ...
 );
 final response = await api.get('/server/files/list', query: {'root': 'gcodes'});
 if (response.isSuccess) {
