@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:ar_rest_api_client/src/package_info.dart';
 import 'package:ar_rest_api_client/src/rest_auth.dart';
 import 'package:ar_rest_api_client/src/rest_body.dart';
+import 'package:ar_rest_api_client/src/rest_exception.dart';
 import 'package:ar_rest_api_client/src/rest_file.dart';
 import 'package:ar_rest_api_client/src/rest_hook.dart';
 import 'package:ar_rest_api_client/src/rest_method.dart';
@@ -186,10 +187,11 @@ class RestApiClient {
 
   /// Sends a request and reads the whole response body.
   ///
-  /// Responses with any status code are returned; error handling is up to
-  /// the caller. Throws a [TimeoutException] when [timeout] (or the client's
-  /// default) passes, and the errors of the underlying client (for example
-  /// [http.ClientException]) when the server cannot be reached.
+  /// Responses with any status code are returned; call
+  /// [RestResponse.ensureSuccess] to turn non-2xx responses into a
+  /// [RestException]. Throws a [RestTimeoutException] when [timeout] (or the
+  /// client's default) passes and a [RestUnreachableException] when the
+  /// server cannot be reached.
   Future<RestResponse> send(
     RestMethod method,
     String path, {
@@ -266,8 +268,10 @@ class RestApiClient {
         onProgress?.call(builder.length, streamed.contentLength);
       }
     } on Object catch (error, stackTrace) {
-      _notifyError(streamed.request, error, stackTrace);
-      rethrow;
+      final mapped = _mapError(streamed.request, error, null);
+      _notifyError(streamed.request, mapped, stackTrace);
+      if (identical(mapped, error)) rethrow;
+      Error.throwWithStackTrace(mapped, stackTrace);
     }
     final response = RestResponse(
       request: streamed.request,
@@ -310,6 +314,24 @@ class RestApiClient {
       contentLength: streamed.contentLength,
       stream: streamed.stream,
     );
+  }
+
+  /// Whether the server answers at all (any status code counts).
+  ///
+  /// Sends a `GET` to [path] (default: the base URI) with a short [timeout].
+  /// Returns `false` if it is unreachable or times out.
+  Future<bool> checkOnline({
+    String path = '',
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    try {
+      await get(path, timeout: timeout);
+      return true;
+    } on RestUnreachableException {
+      return false;
+    } on RestTimeoutException {
+      return false;
+    }
   }
 
   /// Closes the underlying HTTP client if this instance created it.
@@ -402,8 +424,10 @@ class RestApiClient {
       _notifyResponse(response, started.elapsed);
       return response;
     } on Object catch (error, stackTrace) {
-      _notifyError(request, error, stackTrace);
-      rethrow;
+      final mapped = _mapError(request, error, timeout ?? this.timeout);
+      _notifyError(request, mapped, stackTrace);
+      if (identical(mapped, error)) rethrow;
+      Error.throwWithStackTrace(mapped, stackTrace);
     }
   }
 
@@ -416,10 +440,23 @@ class RestApiClient {
     try {
       return await _http.send(httpRequest).timeout(timeout ?? this.timeout);
     } on Object catch (error, stackTrace) {
-      _notifyError(request, error, stackTrace);
-      rethrow;
+      final mapped = _mapError(request, error, timeout ?? this.timeout);
+      _notifyError(request, mapped, stackTrace);
+      if (identical(mapped, error)) rethrow;
+      Error.throwWithStackTrace(mapped, stackTrace);
     }
   }
+
+  /// Maps transport errors to [RestException]s; other errors (bugs) pass.
+  static Object _mapError(RestRequest request, Object error, Duration? limit) =>
+      switch (error) {
+        RestException() => error,
+        TimeoutException() => RestTimeoutException(request, timeout: limit),
+        // ClientException, SocketException, HandshakeException, TlsException
+        // and other I/O failures of the underlying client.
+        Exception() => RestUnreachableException(request, cause: error),
+        _ => error,
+      };
 
   void _notifyRequest(RestRequest request) {
     for (final hook in hooks) {
