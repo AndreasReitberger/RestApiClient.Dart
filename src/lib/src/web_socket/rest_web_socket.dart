@@ -88,10 +88,18 @@ final class RestWebSocket {
     this.commandsOnConnect,
     ReconnectPolicy? reconnect,
     this.connectTimeout = const Duration(seconds: 15),
+    this.certificateSha256,
     RestWebSocketConnector? connector,
   }) : headers = Map.unmodifiable(headers),
        reconnect = reconnect ?? ReconnectPolicy(),
-       _connector = connector ?? connectWebSocket;
+       _connector =
+           connector ??
+           ((uri, {required headers, protocols}) => connectWebSocket(
+             uri,
+             headers: headers,
+             protocols: protocols,
+             certificateSha256: certificateSha256,
+           ));
 
   /// Server URI.
   final Uri uri;
@@ -119,6 +127,10 @@ final class RestWebSocket {
 
   /// Maximum time to open a connection.
   final Duration connectTimeout;
+
+  /// SHA-256 fingerprint of a self-signed server certificate to trust
+  /// (`wss://` on VM/Flutter native only), see `createPinnedClient`.
+  final String? certificateSha256;
 
   final RestWebSocketConnector _connector;
 

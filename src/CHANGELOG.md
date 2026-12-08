@@ -1,3 +1,16 @@
+## 0.0.8
+
+- Certificate pinning: `createPinnedClient(sha256)` trusts exactly one
+  pinned (for example self-signed) certificate in addition to CA-signed
+  ones; `RestWebSocket.certificateSha256` does the same for `wss://`.
+  `fetchCertificate(uri)` returns `CertificateInfo` (fingerprint, subject,
+  issuer, validity) so apps can ask the user to trust it.
+  `normalizeSha256Fingerprint`. Not available on the web
+  (`certificatePinningSupported`).
+- `LocalNetwork.isLocalHost`, `isLocalUri` and `allowsUri` (plain HTTP only
+  for loopback, private, link-local and `.local` hosts).
+- Depends on `crypto`.
+
 ## 0.0.7
 
 - `RestWebSocket`: header or query authentication (applied on every

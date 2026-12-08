@@ -18,5 +18,7 @@ export 'src/rest_method.dart';
 export 'src/rest_request.dart';
 export 'src/rest_response.dart';
 export 'src/retry_policy.dart';
+export 'src/security/local_network.dart';
+export 'src/security/pinning.dart';
 export 'src/web_socket/rest_web_socket.dart';
 export 'src/web_socket/web_socket_connection.dart';
