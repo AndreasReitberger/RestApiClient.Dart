@@ -52,6 +52,19 @@ api.close();
 - One sealed error model (unreachable, timeout, unauthorized, rate limited, ...) that apps map to their own messages.
 - Secrets are never logged.
 
+### Testing with fixtures
+
+`package:ar_rest_api_client/testing.dart` answers requests from JSON fixture files and records anonymised fixtures from a real server:
+
+```dart
+final api = RestApiClient(
+  baseUri: Uri.parse('http://printer.local'),
+  httpClient: FixtureClient.fromDirectory('test/fixtures/octoprint/1.10'),
+);
+```
+
+Fixture format: `{"request": {"method", "path", "query"}, "response": {"status", "headers", "body"}}`. `RecordingClient` drops API keys, tokens and cookies and replaces the host name; review recorded files before committing them.
+
 ## Development
 
 ```sh
