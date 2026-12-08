@@ -127,6 +127,15 @@ final class RestUnreachableException extends RestException {
       : '${super.toString()} [${cause.runtimeType}]';
 }
 
+/// The request was cancelled with a `RestCancelToken`.
+final class RestCancelledException extends RestException {
+  /// Creates the exception.
+  const new(RestRequest request) : super(request: request);
+
+  @override
+  String get _label => 'Cancelled';
+}
+
 /// No complete response arrived within the timeout.
 final class RestTimeoutException extends RestException {
   /// Creates the exception.

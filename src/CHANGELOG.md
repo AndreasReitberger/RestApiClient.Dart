@@ -1,3 +1,10 @@
+## 0.0.5
+
+- `RetryPolicy` (exponential backoff with jitter, `Retry-After`, 429/502/503/504,
+  timeouts and unreachable servers; idempotent methods by default).
+- `TokenBucketRateLimiter` (`perSecond`) via `RestApiClient.rateLimiter`.
+- `RestCancelToken` for all requests, `RestCancelledException`.
+
 ## 0.0.4
 
 - Sealed `RestException` with `RestUnreachableException`,

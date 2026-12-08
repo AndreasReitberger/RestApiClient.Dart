@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:ar_rest_api_client/src/package_info.dart';
+import 'package:ar_rest_api_client/src/rate_limiter.dart';
 import 'package:ar_rest_api_client/src/rest_auth.dart';
 import 'package:ar_rest_api_client/src/rest_body.dart';
+import 'package:ar_rest_api_client/src/rest_cancel_token.dart';
 import 'package:ar_rest_api_client/src/rest_exception.dart';
 import 'package:ar_rest_api_client/src/rest_file.dart';
 import 'package:ar_rest_api_client/src/rest_hook.dart';
 import 'package:ar_rest_api_client/src/rest_method.dart';
 import 'package:ar_rest_api_client/src/rest_request.dart';
 import 'package:ar_rest_api_client/src/rest_response.dart';
+import 'package:ar_rest_api_client/src/retry_policy.dart';
 import 'package:http/http.dart' as http;
 
 /// Reports download progress: [received] bytes of [total] (null if unknown).
@@ -24,7 +27,7 @@ class RestApiClient {
   /// Creates a client for [baseUri].
   ///
   /// [defaultHeaders] are sent with every request; request headers override
-  /// them. [timeout] applies to each request until its body has been read
+  /// them. [timeout] applies to each attempt until its body has been read
   /// (for [openStream] until the headers arrived).
   new({
     required this.baseUri,
@@ -34,7 +37,10 @@ class RestApiClient {
     String? userAgent,
     List<RestHook> hooks = const [],
     this.auth,
-  }) : _http = httpClient ?? http.Client(),
+    RetryPolicy? retry,
+    this.rateLimiter,
+  }) : retry = retry ?? RetryPolicy.none,
+       _http = httpClient ?? http.Client(),
        _ownsHttpClient = httpClient == null,
        defaultHeaders = Map.unmodifiable({
          'user-agent': userAgent ?? '$packageName/$packageVersion',
@@ -61,6 +67,13 @@ class RestApiClient {
   /// response the client calls [RestAuth.refresh] and, if it returns `true`,
   /// sends the request once more (not for uploads of stream files).
   RestAuth? auth;
+
+  /// When failed requests are repeated; [RetryPolicy.none] by default.
+  final RetryPolicy retry;
+
+  /// Limits the request rate, `null` for no limit. Retries wait for a token
+  /// too.
+  final RestRateLimiter? rateLimiter;
 
   final http.Client _http;
   final bool _ownsHttpClient;
@@ -107,27 +120,30 @@ class RestApiClient {
     return parts.isEmpty ? null : parts.join('&');
   }
 
-  /// Sends a `GET` request.
+  /// Sends a `GET` request, see [send].
   Future<RestResponse> get(
     String path, {
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => send(
     RestMethod.get,
     path,
     query: query,
     headers: headers,
     timeout: timeout,
+    cancelToken: cancelToken,
   );
 
-  /// Sends a `POST` request.
+  /// Sends a `POST` request, see [send].
   Future<RestResponse> post(
     String path, {
     RestBody? body,
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => send(
     RestMethod.post,
     path,
@@ -135,15 +151,17 @@ class RestApiClient {
     query: query,
     headers: headers,
     timeout: timeout,
+    cancelToken: cancelToken,
   );
 
-  /// Sends a `PUT` request.
+  /// Sends a `PUT` request, see [send].
   Future<RestResponse> put(
     String path, {
     RestBody? body,
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => send(
     RestMethod.put,
     path,
@@ -151,15 +169,17 @@ class RestApiClient {
     query: query,
     headers: headers,
     timeout: timeout,
+    cancelToken: cancelToken,
   );
 
-  /// Sends a `PATCH` request.
+  /// Sends a `PATCH` request, see [send].
   Future<RestResponse> patch(
     String path, {
     RestBody? body,
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => send(
     RestMethod.patch,
     path,
@@ -167,15 +187,17 @@ class RestApiClient {
     query: query,
     headers: headers,
     timeout: timeout,
+    cancelToken: cancelToken,
   );
 
-  /// Sends a `DELETE` request.
+  /// Sends a `DELETE` request, see [send].
   Future<RestResponse> delete(
     String path, {
     RestBody? body,
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => send(
     RestMethod.delete,
     path,
@@ -183,6 +205,7 @@ class RestApiClient {
     query: query,
     headers: headers,
     timeout: timeout,
+    cancelToken: cancelToken,
   );
 
   /// Sends a request and reads the whole response body.
@@ -190,8 +213,10 @@ class RestApiClient {
   /// Responses with any status code are returned; call
   /// [RestResponse.ensureSuccess] to turn non-2xx responses into a
   /// [RestException]. Throws a [RestTimeoutException] when [timeout] (or the
-  /// client's default) passes and a [RestUnreachableException] when the
-  /// server cannot be reached.
+  /// client's default) passes, a [RestUnreachableException] when the server
+  /// cannot be reached and a [RestCancelledException] when [cancelToken] is
+  /// cancelled. Failed attempts are repeated according to [retry]; after the
+  /// last attempt its response is returned or its error thrown.
   Future<RestResponse> send(
     RestMethod method,
     String path, {
@@ -199,6 +224,7 @@ class RestApiClient {
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => _execute(
     method,
     path,
@@ -206,12 +232,21 @@ class RestApiClient {
     headers,
     body,
     timeout,
-    (request) => http.Request(method.verb, request.uri)
-      ..headers.addAll(request.headers)
-      ..bodyBytes = body?.encode() ?? Uint8List(0),
+    cancelToken,
+    (request) =>
+        http.AbortableRequest(
+            method.verb,
+            request.uri,
+            abortTrigger: cancelToken?.whenCancelled,
+          )
+          ..headers.addAll(request.headers)
+          ..bodyBytes = body?.encode() ?? Uint8List(0),
   );
 
   /// Uploads [files] and [fields] as `multipart/form-data`.
+  ///
+  /// Uploads with [RestFile.stream] files are sent only once (no retry, no
+  /// repeat after a token refresh).
   Future<RestResponse> upload(
     String path, {
     required List<RestFile> files,
@@ -220,6 +255,7 @@ class RestApiClient {
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) => _execute(
     method,
     path,
@@ -227,19 +263,25 @@ class RestApiClient {
     headers,
     null,
     timeout,
-    (request) => http.MultipartRequest(method.verb, request.uri)
-      ..headers.addAll(request.headers)
-      ..fields.addAll(fields)
-      ..files.addAll([
-        for (final f in files)
-          http.MultipartFile(
-            f.field,
-            f.openRead(),
-            f.length,
-            filename: f.filename,
-            contentType: http.MediaType.parse(f.contentType),
-          ),
-      ]),
+    cancelToken,
+    (request) =>
+        http.AbortableMultipartRequest(
+            method.verb,
+            request.uri,
+            abortTrigger: cancelToken?.whenCancelled,
+          )
+          ..headers.addAll(request.headers)
+          ..fields.addAll(fields)
+          ..files.addAll([
+            for (final f in files)
+              http.MultipartFile(
+                f.field,
+                f.openRead(),
+                f.length,
+                filename: f.filename,
+                contentType: http.MediaType.parse(f.contentType),
+              ),
+          ]),
     repeatable: files.every((f) => f.isRepeatable),
   );
 
@@ -253,6 +295,7 @@ class RestApiClient {
     Map<String, String>? headers,
     ProgressCallback? onProgress,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) async {
     final started = Stopwatch()..start();
     final streamed = await openStream(
@@ -260,13 +303,16 @@ class RestApiClient {
       query: query,
       headers: {'accept': '*/*', ...?headers},
       timeout: timeout,
+      cancelToken: cancelToken,
     );
     final builder = BytesBuilder(copy: false);
     try {
-      await for (final chunk in streamed.stream) {
-        builder.add(chunk);
-        onProgress?.call(builder.length, streamed.contentLength);
-      }
+      await _cancellable(streamed.request, cancelToken, () async {
+        await for (final chunk in streamed.stream) {
+          builder.add(chunk);
+          onProgress?.call(builder.length, streamed.contentLength);
+        }
+      }());
     } on Object catch (error, stackTrace) {
       final mapped = _mapError(streamed.request, error, null);
       _notifyError(streamed.request, mapped, stackTrace);
@@ -286,7 +332,8 @@ class RestApiClient {
   /// Sends a request and returns the response with its body as a stream,
   /// for large downloads that should not be held in memory.
   ///
-  /// The [timeout] only covers the time until the headers arrive.
+  /// The [timeout] only covers the time until the headers arrive. Streamed
+  /// requests are not retried, except once after a token refresh.
   Future<RestStreamResponse> openStream(
     String path, {
     RestMethod method = RestMethod.get,
@@ -294,18 +341,30 @@ class RestApiClient {
     Map<String, Object?>? query,
     Map<String, String>? headers,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   }) async {
     http.BaseRequest build(RestRequest request) =>
-        http.Request(method.verb, request.uri)
+        http.AbortableRequest(
+            method.verb,
+            request.uri,
+            abortTrigger: cancelToken?.whenCancelled,
+          )
           ..headers.addAll(request.headers)
           ..bodyBytes = body?.encode() ?? Uint8List(0);
     var request = await _prepare(method, path, query, headers, body);
-    var streamed = await _sendRaw(request, build(request), timeout);
+    await _acquire(request, cancelToken);
+    var streamed = await _sendRaw(
+      request,
+      build(request),
+      timeout,
+      cancelToken,
+    );
     final auth = this.auth;
     if (streamed.statusCode == 401 && auth != null && await auth.refresh()) {
       await streamed.stream.drain<void>();
       request = await _prepare(method, path, query, headers, body);
-      streamed = await _sendRaw(request, build(request), timeout);
+      await _acquire(request, cancelToken);
+      streamed = await _sendRaw(request, build(request), timeout, cancelToken);
     }
     return RestStreamResponse(
       request: request,
@@ -318,14 +377,20 @@ class RestApiClient {
 
   /// Whether the server answers at all (any status code counts).
   ///
-  /// Sends a `GET` to [path] (default: the base URI) with a short [timeout].
-  /// Returns `false` if it is unreachable or times out.
+  /// Sends a `GET` to [path] (default: the base URI) with a short [timeout]
+  /// and without retries. Returns `false` if it is unreachable or times out.
   Future<bool> checkOnline({
     String path = '',
     Duration timeout = const Duration(seconds: 5),
   }) async {
     try {
-      await get(path, timeout: timeout);
+      final request = await _prepare(RestMethod.get, path, null, null, null);
+      await _sendAndRead(
+        request,
+        http.Request('GET', request.uri)..headers.addAll(request.headers),
+        timeout,
+        null,
+      );
       return true;
     } on RestUnreachableException {
       return false;
@@ -350,20 +415,100 @@ class RestApiClient {
     Map<String, String>? headers,
     RestBody? body,
     Duration? timeout,
+    RestCancelToken? cancelToken,
     http.BaseRequest Function(RestRequest request) build, {
     bool repeatable = true,
   }) async {
-    var request = await _prepare(method, path, query, headers, body);
-    var response = await _sendAndRead(request, build(request), timeout);
-    final auth = this.auth;
-    if (response.statusCode == 401 &&
-        auth != null &&
-        repeatable &&
-        await auth.refresh()) {
-      request = await _prepare(method, path, query, headers, body);
-      response = await _sendAndRead(request, build(request), timeout);
+    final retries = repeatable && retry.allows(method);
+    var refreshed = false;
+    for (var attempt = 1; ; attempt++) {
+      final request = await _prepare(method, path, query, headers, body);
+      await _acquire(request, cancelToken);
+      final last = !retries || attempt >= retry.maxAttempts;
+      final RestResponse response;
+      try {
+        response = await _sendAndRead(
+          request,
+          build(request),
+          timeout,
+          cancelToken,
+        );
+      } on RestException catch (error) {
+        if (last || !retry.retriesError(error)) rethrow;
+        await _wait(request, retry.delayFor(attempt), cancelToken);
+        continue;
+      }
+      final auth = this.auth;
+      if (response.statusCode == 401 &&
+          auth != null &&
+          repeatable &&
+          !refreshed &&
+          await auth.refresh()) {
+        // The repeat after a refresh does not count as a retry.
+        refreshed = true;
+        attempt--;
+        continue;
+      }
+      if (last || !retry.retriesStatus(response.statusCode)) return response;
+      await _wait(
+        request,
+        retry.delayFor(
+          attempt,
+          retryAfter: RestException.parseRetryAfter(
+            response.headers['retry-after'],
+          ),
+        ),
+        cancelToken,
+      );
     }
-    return response;
+  }
+
+  Future<void> _acquire(RestRequest request, RestCancelToken? token) async {
+    if (token?.isCancelled ?? false) throw RestCancelledException(request);
+    final limiter = rateLimiter;
+    if (limiter == null) return;
+    if (!await limiter.acquire(cancelToken: token)) {
+      throw RestCancelledException(request);
+    }
+  }
+
+  Future<void> _wait(
+    RestRequest request,
+    Duration delay,
+    RestCancelToken? token,
+  ) => _cancellable(request, token, Future<void>.delayed(delay));
+
+  /// Completes with [future] or throws [RestCancelledException] as soon as
+  /// [token] is cancelled.
+  Future<T> _cancellable<T>(
+    RestRequest request,
+    RestCancelToken? token,
+    Future<T> future,
+  ) {
+    if (token == null) return future;
+    if (token.isCancelled) {
+      future.ignore();
+      return Future.error(RestCancelledException(request));
+    }
+    final result = Completer<T>();
+    unawaited(
+      future.then(
+        (value) {
+          if (!result.isCompleted) result.complete(value);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      ),
+    );
+    unawaited(
+      token.whenCancelled.then((_) {
+        if (!result.isCompleted) {
+          result.completeError(RestCancelledException(request));
+        }
+      }),
+    );
+    return result.future;
   }
 
   Future<RestRequest> _prepare(
@@ -406,21 +551,26 @@ class RestApiClient {
     RestRequest request,
     http.BaseRequest httpRequest,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   ) async {
     final started = Stopwatch()..start();
     _notifyRequest(request);
     try {
-      final response = await () async {
-        final streamed = await _http.send(httpRequest);
-        final bytes = await streamed.stream.toBytes();
-        return RestResponse(
-          request: request,
-          statusCode: streamed.statusCode,
-          reasonPhrase: streamed.reasonPhrase,
-          headers: streamed.headers,
-          bodyBytes: bytes,
-        );
-      }().timeout(timeout ?? this.timeout);
+      final response = await _cancellable(
+        request,
+        cancelToken,
+        () async {
+          final streamed = await _http.send(httpRequest);
+          final bytes = await streamed.stream.toBytes();
+          return RestResponse(
+            request: request,
+            statusCode: streamed.statusCode,
+            reasonPhrase: streamed.reasonPhrase,
+            headers: streamed.headers,
+            bodyBytes: bytes,
+          );
+        }().timeout(timeout ?? this.timeout),
+      );
       _notifyResponse(response, started.elapsed);
       return response;
     } on Object catch (error, stackTrace) {
@@ -435,10 +585,15 @@ class RestApiClient {
     RestRequest request,
     http.BaseRequest httpRequest,
     Duration? timeout,
+    RestCancelToken? cancelToken,
   ) async {
     _notifyRequest(request);
     try {
-      return await _http.send(httpRequest).timeout(timeout ?? this.timeout);
+      return await _cancellable(
+        request,
+        cancelToken,
+        _http.send(httpRequest).timeout(timeout ?? this.timeout),
+      );
     } on Object catch (error, stackTrace) {
       final mapped = _mapError(request, error, timeout ?? this.timeout);
       _notifyError(request, mapped, stackTrace);
@@ -451,6 +606,7 @@ class RestApiClient {
   static Object _mapError(RestRequest request, Object error, Duration? limit) =>
       switch (error) {
         RestException() => error,
+        http.RequestAbortedException() => RestCancelledException(request),
         TimeoutException() => RestTimeoutException(request, timeout: limit),
         // ClientException, SocketException, HandshakeException, TlsException
         // and other I/O failures of the underlying client.
