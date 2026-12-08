@@ -142,7 +142,7 @@ void main() {
       expect(response.json, {'message': 'nope'});
     });
 
-    test('throws a TimeoutException after the timeout', () async {
+    test('throws a RestTimeoutException after the timeout', () async {
       final api = RestApiClient(
         baseUri: Uri.parse('https://api.example'),
         timeout: const Duration(milliseconds: 20),
@@ -151,7 +151,7 @@ void main() {
           return http.Response('', 200);
         }),
       );
-      await expectLater(api.get('slow'), throwsA(isA<TimeoutException>()));
+      await expectLater(api.get('slow'), throwsA(isA<RestTimeoutException>()));
     });
 
     test('close does not close an injected client but blocks requests', () {
@@ -172,8 +172,14 @@ void main() {
       expect(one.decodeObject((json) => json['id']), 1);
       final many = await api.get('many');
       expect(many.decodeList((json) => json['id']), [1, 2]);
-      expect(() => one.decodeList((json) => json), throwsFormatException);
-      expect(() => many.decodeObject((json) => json), throwsFormatException);
+      expect(
+        () => one.decodeList((json) => json),
+        throwsA(isA<RestDecodeException>()),
+      );
+      expect(
+        () => many.decodeObject((json) => json),
+        throwsA(isA<RestDecodeException>()),
+      );
     });
 
     test('empty bodies decode to null', () async {
@@ -264,12 +270,15 @@ void main() {
         hooks: [hook],
         httpClient: MockClient((_) => throw http.ClientException('down')),
       );
-      await expectLater(failing.get('b'), throwsA(isA<http.ClientException>()));
+      await expectLater(
+        failing.get('b'),
+        throwsA(isA<RestUnreachableException>()),
+      );
       expect(hook.events, [
         'request https://api.example/a',
         'response 204',
         'request https://api.example/b',
-        'error ClientException',
+        'error RestUnreachableException',
       ]);
     });
   });

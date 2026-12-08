@@ -1,3 +1,15 @@
+## 0.0.4
+
+- Sealed `RestException` with `RestUnreachableException`,
+  `RestTimeoutException`, `RestUnauthorizedException`,
+  `RestForbiddenException`, `RestNotFoundException`, `RestConflictException`,
+  `RestRateLimitedException` (`Retry-After`), `RestServerException`,
+  `RestBadResponseException` and `RestDecodeException`.
+- Transport errors and timeouts are thrown as `RestUnreachableException` and
+  `RestTimeoutException` (breaking: before `ClientException`/`TimeoutException`).
+- `RestResponse.ensureSuccess()`, decode helpers throw `RestDecodeException`.
+- `RestApiClient.checkOnline()`.
+
 ## 0.0.3
 
 - Authentication: `RestApiClient.auth` with `ApiKeyAuth` (header or query),

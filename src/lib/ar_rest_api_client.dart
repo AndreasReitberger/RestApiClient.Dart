@@ -9,6 +9,7 @@ export 'src/package_info.dart';
 export 'src/rest_api_client.dart';
 export 'src/rest_auth.dart';
 export 'src/rest_body.dart';
+export 'src/rest_exception.dart';
 export 'src/rest_file.dart';
 export 'src/rest_hook.dart';
 export 'src/rest_method.dart';
