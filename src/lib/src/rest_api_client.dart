@@ -1,0 +1,378 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:ar_rest_api_client/src/package_info.dart';
+import 'package:ar_rest_api_client/src/rest_body.dart';
+import 'package:ar_rest_api_client/src/rest_file.dart';
+import 'package:ar_rest_api_client/src/rest_hook.dart';
+import 'package:ar_rest_api_client/src/rest_method.dart';
+import 'package:ar_rest_api_client/src/rest_request.dart';
+import 'package:ar_rest_api_client/src/rest_response.dart';
+import 'package:http/http.dart' as http;
+
+/// Reports download progress: [received] bytes of [total] (null if unknown).
+typedef ProgressCallback = void Function(int received, int? total);
+
+/// Sends HTTP requests relative to a [baseUri].
+///
+/// API clients hold an instance (composition) instead of extending it.
+/// The underlying [http.Client] can be injected, for example a
+/// `MockClient` in tests. A client passed in is not closed by [close].
+class RestApiClient {
+  /// Creates a client for [baseUri].
+  ///
+  /// [defaultHeaders] are sent with every request; request headers override
+  /// them. [timeout] applies to each request until its body has been read
+  /// (for [openStream] until the headers arrived).
+  new({
+    required this.baseUri,
+    http.Client? httpClient,
+    Map<String, String> defaultHeaders = const {},
+    this.timeout = const Duration(seconds: 30),
+    String? userAgent,
+    List<RestHook> hooks = const [],
+  }) : _http = httpClient ?? http.Client(),
+       _ownsHttpClient = httpClient == null,
+       defaultHeaders = Map.unmodifiable({
+         'user-agent': userAgent ?? '$packageName/$packageVersion',
+         'accept': 'application/json',
+         for (final e in defaultHeaders.entries) e.key.toLowerCase(): e.value,
+       }),
+       hooks = List.unmodifiable(hooks);
+
+  /// Base URI that request paths are resolved against.
+  final Uri baseUri;
+
+  /// Headers sent with every request (lower case names).
+  final Map<String, String> defaultHeaders;
+
+  /// Default timeout per request.
+  final Duration timeout;
+
+  /// Observers for requests and responses.
+  final List<RestHook> hooks;
+
+  final http.Client _http;
+  final bool _ownsHttpClient;
+  bool _closed = false;
+
+  /// Builds the full URI for [path] and [query].
+  ///
+  /// [path] is appended to the path of [baseUri]; an absolute `http(s)` URI
+  /// is used as it is. Query values may be strings, numbers, booleans or
+  /// iterables of those (sent as repeated parameters); `null` values are
+  /// left out.
+  Uri resolve(String path, [Map<String, Object?>? query]) {
+    final Uri target;
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      target = Uri.parse(path);
+    } else {
+      final base = baseUri.path.endsWith('/')
+          ? baseUri.path.substring(0, baseUri.path.length - 1)
+          : baseUri.path;
+      final relative = Uri.parse(path.startsWith('/') ? path : '/$path');
+      target = baseUri.replace(
+        path: '$base${relative.path}',
+        query: _mergeQuery(baseUri.query, relative.query),
+      );
+    }
+    if (query == null || query.isEmpty) return target;
+    final parameters = <String, List<String>>{
+      for (final e in target.queryParametersAll.entries) e.key: [...e.value],
+    };
+    for (final MapEntry(:key, :value) in query.entries) {
+      if (value == null) continue;
+      parameters[key] = value is Iterable
+          ? [
+              for (final v in value)
+                if (v != null) '$v',
+            ]
+          : ['$value'];
+    }
+    return target.replace(queryParameters: parameters);
+  }
+
+  static String? _mergeQuery(String a, String b) {
+    final parts = [a, b].where((q) => q.isNotEmpty);
+    return parts.isEmpty ? null : parts.join('&');
+  }
+
+  /// Sends a `GET` request.
+  Future<RestResponse> get(
+    String path, {
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) => send(
+    RestMethod.get,
+    path,
+    query: query,
+    headers: headers,
+    timeout: timeout,
+  );
+
+  /// Sends a `POST` request.
+  Future<RestResponse> post(
+    String path, {
+    RestBody? body,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) => send(
+    RestMethod.post,
+    path,
+    body: body,
+    query: query,
+    headers: headers,
+    timeout: timeout,
+  );
+
+  /// Sends a `PUT` request.
+  Future<RestResponse> put(
+    String path, {
+    RestBody? body,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) => send(
+    RestMethod.put,
+    path,
+    body: body,
+    query: query,
+    headers: headers,
+    timeout: timeout,
+  );
+
+  /// Sends a `PATCH` request.
+  Future<RestResponse> patch(
+    String path, {
+    RestBody? body,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) => send(
+    RestMethod.patch,
+    path,
+    body: body,
+    query: query,
+    headers: headers,
+    timeout: timeout,
+  );
+
+  /// Sends a `DELETE` request.
+  Future<RestResponse> delete(
+    String path, {
+    RestBody? body,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) => send(
+    RestMethod.delete,
+    path,
+    body: body,
+    query: query,
+    headers: headers,
+    timeout: timeout,
+  );
+
+  /// Sends a request and reads the whole response body.
+  ///
+  /// Responses with any status code are returned; error handling is up to
+  /// the caller. Throws a [TimeoutException] when [timeout] (or the client's
+  /// default) passes, and the errors of the underlying client (for example
+  /// [http.ClientException]) when the server cannot be reached.
+  Future<RestResponse> send(
+    RestMethod method,
+    String path, {
+    RestBody? body,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) {
+    final request = _describe(method, path, query, headers, body);
+    final httpRequest = http.Request(method.verb, request.uri)
+      ..headers.addAll(request.headers);
+    if (body != null) httpRequest.bodyBytes = body.encode();
+    return _sendAndRead(request, httpRequest, timeout);
+  }
+
+  /// Uploads [files] and [fields] as `multipart/form-data`.
+  Future<RestResponse> upload(
+    String path, {
+    required List<RestFile> files,
+    Map<String, String> fields = const {},
+    RestMethod method = RestMethod.post,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) {
+    final request = _describe(method, path, query, headers, null);
+    final httpRequest = http.MultipartRequest(method.verb, request.uri)
+      ..headers.addAll(request.headers)
+      ..fields.addAll(fields)
+      ..files.addAll([
+        for (final f in files)
+          http.MultipartFile(
+            f.field,
+            f.stream,
+            f.length,
+            filename: f.filename,
+            contentType: http.MediaType.parse(f.contentType),
+          ),
+      ]);
+    return _sendAndRead(request, httpRequest, timeout);
+  }
+
+  /// Downloads [path] into memory, reporting progress to [onProgress].
+  ///
+  /// Returns the response with the downloaded bytes in
+  /// [RestResponse.bodyBytes]; check [RestResponse.isSuccess].
+  Future<RestResponse> download(
+    String path, {
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    ProgressCallback? onProgress,
+    Duration? timeout,
+  }) async {
+    final started = Stopwatch()..start();
+    final streamed = await openStream(
+      path,
+      query: query,
+      headers: {'accept': '*/*', ...?headers},
+      timeout: timeout,
+    );
+    final builder = BytesBuilder(copy: false);
+    try {
+      await for (final chunk in streamed.stream) {
+        builder.add(chunk);
+        onProgress?.call(builder.length, streamed.contentLength);
+      }
+    } on Object catch (error, stackTrace) {
+      _notifyError(streamed.request, error, stackTrace);
+      rethrow;
+    }
+    final response = RestResponse(
+      request: streamed.request,
+      statusCode: streamed.statusCode,
+      headers: streamed.headers,
+      bodyBytes: builder.takeBytes(),
+    );
+    _notifyResponse(response, started.elapsed);
+    return response;
+  }
+
+  /// Sends a request and returns the response with its body as a stream,
+  /// for large downloads that should not be held in memory.
+  ///
+  /// The [timeout] only covers the time until the headers arrive.
+  Future<RestStreamResponse> openStream(
+    String path, {
+    RestMethod method = RestMethod.get,
+    RestBody? body,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+  }) async {
+    final request = _describe(method, path, query, headers, body);
+    final httpRequest = http.Request(method.verb, request.uri)
+      ..headers.addAll(request.headers);
+    if (body != null) httpRequest.bodyBytes = body.encode();
+    final streamed = await _sendRaw(request, httpRequest, timeout);
+    return RestStreamResponse(
+      request: request,
+      statusCode: streamed.statusCode,
+      headers: streamed.headers,
+      contentLength: streamed.contentLength,
+      stream: streamed.stream,
+    );
+  }
+
+  /// Closes the underlying HTTP client if this instance created it.
+  ///
+  /// The client must not be used afterwards.
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    if (_ownsHttpClient) _http.close();
+  }
+
+  RestRequest _describe(
+    RestMethod method,
+    String path,
+    Map<String, Object?>? query,
+    Map<String, String>? headers,
+    RestBody? body,
+  ) {
+    if (_closed) throw StateError('RestApiClient was closed');
+    return RestRequest(
+      method: method,
+      uri: resolve(path, query),
+      headers: Map.unmodifiable({
+        ...defaultHeaders,
+        'content-type': ?body?.contentType,
+        for (final e in (headers ?? const {}).entries)
+          e.key.toLowerCase(): e.value,
+      }),
+      body: body,
+    );
+  }
+
+  Future<RestResponse> _sendAndRead(
+    RestRequest request,
+    http.BaseRequest httpRequest,
+    Duration? timeout,
+  ) async {
+    final started = Stopwatch()..start();
+    _notifyRequest(request);
+    try {
+      final response = await () async {
+        final streamed = await _http.send(httpRequest);
+        final bytes = await streamed.stream.toBytes();
+        return RestResponse(
+          request: request,
+          statusCode: streamed.statusCode,
+          reasonPhrase: streamed.reasonPhrase,
+          headers: streamed.headers,
+          bodyBytes: bytes,
+        );
+      }().timeout(timeout ?? this.timeout);
+      _notifyResponse(response, started.elapsed);
+      return response;
+    } on Object catch (error, stackTrace) {
+      _notifyError(request, error, stackTrace);
+      rethrow;
+    }
+  }
+
+  Future<http.StreamedResponse> _sendRaw(
+    RestRequest request,
+    http.BaseRequest httpRequest,
+    Duration? timeout,
+  ) async {
+    _notifyRequest(request);
+    try {
+      return await _http.send(httpRequest).timeout(timeout ?? this.timeout);
+    } on Object catch (error, stackTrace) {
+      _notifyError(request, error, stackTrace);
+      rethrow;
+    }
+  }
+
+  void _notifyRequest(RestRequest request) {
+    for (final hook in hooks) {
+      hook.onRequest(request);
+    }
+  }
+
+  void _notifyResponse(RestResponse response, Duration elapsed) {
+    for (final hook in hooks) {
+      hook.onResponse(response, elapsed);
+    }
+  }
+
+  void _notifyError(RestRequest request, Object error, StackTrace stack) {
+    for (final hook in hooks) {
+      hook.onError(request, error, stack);
+    }
+  }
+}
