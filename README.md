@@ -1,2 +1,51 @@
 # RestApiClient.Dart
-The dart version of our `RestApiClient`
+
+The Dart version of our [`RestApiClient`](https://github.com/AndreasReitberger/RestApiClientSharp):
+the shared REST and WebSocket foundation for our Dart API libraries.
+
+| Package | Path | Description |
+| --- | --- | --- |
+| `ar_rest_api_client` | [`src/`](src/) | HTTP requests, authentication, error model, retry and rate limiting, reconnecting WebSocket, certificate pinning, test helpers |
+
+Used by:
+
+- [Print3dServer.Dart](https://github.com/AndreasReitberger/Print3dServer.Dart) - OctoPrint, Moonraker and Repetier-Server clients
+- [LexwareOfficeClient.Dart](https://github.com/AndreasReitberger/LexwareOfficeClient.Dart) - Lexware Office (lexoffice) client
+
+## Status
+
+Work in progress, see the [0.1.0 milestone](https://github.com/AndreasReitberger/RestApiClient.Dart/milestone/1).
+
+## Usage
+
+Until the package is published on pub.dev, add it as a git dependency:
+
+```yaml
+dependencies:
+  ar_rest_api_client:
+    git:
+      url: https://github.com/AndreasReitberger/RestApiClient.Dart.git
+      path: src
+      ref: main
+```
+
+## Design
+
+- Pure Dart on top of `package:http` and `package:web_socket_channel`, no Flutter dependency.
+- Used by composition: API clients hold a client instance instead of extending a base class.
+- One sealed error model (unreachable, timeout, unauthorized, rate limited, ...) that apps map to their own messages.
+- Secrets are never logged.
+
+## Development
+
+```sh
+cd src
+dart pub get
+dart format .
+dart analyze --fatal-infos
+dart test
+```
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
