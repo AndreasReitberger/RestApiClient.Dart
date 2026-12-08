@@ -1,3 +1,9 @@
+## 0.0.6
+
+- `package:ar_rest_api_client/testing.dart` (VM tests): `Fixture`,
+  `FixtureClient` (answers from JSON fixture files) and `RecordingClient`
+  (records anonymised fixtures from a real server).
+
 ## 0.0.5
 
 - `RetryPolicy` (exponential backoff with jitter, `Retry-After`, 429/502/503/504,

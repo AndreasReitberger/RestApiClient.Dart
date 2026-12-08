@@ -1,0 +1,8 @@
+{
+  "request": {"method": "GET", "path": "/api/files", "query": {"recursive": "true"}},
+  "response": {
+    "status": 200,
+    "headers": {"x-server": "fixture"},
+    "body": {"files": [{"name": "part.gcode"}]}
+  }
+}
