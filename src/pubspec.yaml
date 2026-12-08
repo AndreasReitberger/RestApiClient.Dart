@@ -1,7 +1,7 @@
 name: ar_rest_api_client
 description: >-
   Shared REST and WebSocket foundation for Dart API clients with auth strategies, error model, retry, rate limiting, reconnecting WebSocket and certificate pinning.
-version: 0.0.2
+version: 0.0.3
 repository: https://github.com/AndreasReitberger/RestApiClient.Dart
 publish_to: none
 
