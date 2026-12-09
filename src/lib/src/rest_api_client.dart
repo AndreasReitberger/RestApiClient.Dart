@@ -360,6 +360,17 @@ class RestApiClient {
       cancelToken,
     );
     final auth = this.auth;
+    if (streamed.statusCode == 401 && auth != null) {
+      // Lets header based auths (Digest) read the challenge.
+      auth.onResponse(
+        RestResponse(
+          request: request,
+          statusCode: streamed.statusCode,
+          headers: streamed.headers,
+          bodyBytes: Uint8List(0),
+        ),
+      );
+    }
     if (streamed.statusCode == 401 && auth != null && await auth.refresh()) {
       await streamed.stream.drain<void>();
       request = await _prepare(method, path, query, headers, body);
@@ -528,7 +539,11 @@ class RestApiClient {
     var uri = resolve(path, query);
     final auth = this.auth;
     if (auth != null) {
-      final context = RestAuthContext(uri: uri, headers: merged);
+      final context = RestAuthContext(
+        uri: uri,
+        headers: merged,
+        method: method.verb,
+      );
       await auth.apply(context);
       if (context.queryParameters.isNotEmpty) {
         uri = uri.replace(

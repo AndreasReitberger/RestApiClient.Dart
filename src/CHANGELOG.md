@@ -1,3 +1,15 @@
+## 0.0.9
+
+- `DigestAuth` (HTTP Digest, RFC 7616/2617/2069): answers the
+  `WWW-Authenticate` challenge of a `401` once, then signs every request
+  with an increasing nonce count; `MD5`, `SHA-256` and `-sess` variants,
+  `qop=auth` or none. Stale and new nonces are followed, a repeated `401`
+  with the same nonce is returned to the caller. Native platforms only
+  (browsers handle Digest themselves). Needed for PrusaLink.
+- `RestAuthContext.method` (HTTP method, `GET` by default).
+- `openStream` and `download` pass `401` responses to `RestAuth.onResponse`
+  before asking the auth to refresh.
+
 ## 0.0.8
 
 - Certificate pinning: `createPinnedClient(sha256)` trusts exactly one

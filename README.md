@@ -34,7 +34,7 @@ dependencies:
 ```dart
 final api = RestApiClient(
   baseUri: Uri.parse('http://printer.local:7125'),
-  auth: ApiKeyAuth.header(apiKey), // or BearerAuth, TokenRefreshAuth, ...
+  auth: ApiKeyAuth.header(apiKey), // or BearerAuth, DigestAuth, TokenRefreshAuth, ...
   retry: RetryPolicy(), // optional: backoff for 429/502/503/504 and timeouts
   rateLimiter: TokenBucketRateLimiter.perSecond(2), // optional
 );

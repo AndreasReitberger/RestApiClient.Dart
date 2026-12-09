@@ -5,6 +5,7 @@
 /// by composition: they hold a client instance instead of extending it.
 library;
 
+export 'src/digest_auth.dart';
 export 'src/package_info.dart';
 export 'src/rate_limiter.dart';
 export 'src/rest_api_client.dart';

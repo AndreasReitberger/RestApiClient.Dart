@@ -6,10 +6,14 @@ import 'package:ar_rest_api_client/src/rest_response.dart';
 /// Headers and query parameters of a request that a [RestAuth] may change.
 final class RestAuthContext {
   /// Creates a context; [headers] use lower case names.
-  new({required this.uri, required this.headers}) : queryParameters = {};
+  new({required this.uri, required this.headers, this.method = 'GET'})
+    : queryParameters = {};
 
   /// The request URI before authentication was applied.
   final Uri uri;
+
+  /// The HTTP method (upper case), for auths that sign it such as Digest.
+  final String method;
 
   /// Request headers (lower case names), modifiable.
   final Map<String, String> headers;
