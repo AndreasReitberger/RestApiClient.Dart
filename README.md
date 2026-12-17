@@ -73,6 +73,18 @@ await socket.close();
 
 After a lost connection the socket reconnects with exponential backoff (`ReconnectPolicy`, unlimited by default), authenticates again and resends `commandsOnConnect`. Browsers cannot send handshake headers, so use query authentication on the web. In tests, pass `FakeWebSocketServer().connect` from `package:ar_rest_api_client/testing.dart` as `connector`.
 
+### Server-sent events
+
+```dart
+final subscription = api
+    .events('api/v1/events', idleTimeout: const Duration(minutes: 1))
+    .listen((event) => handle(event.event, event.json));
+// ...
+await subscription.cancel();
+```
+
+`events` sends the request through the client (auth, headers, pinning) and parses the `text/event-stream` body. A connection that ends, drops, stays silent for `idleTimeout` or answers `5xx`/`429` is opened again with `Last-Event-ID` and a growing delay (the server's `retry` or `retryDelay`, up to `maxRetryDelay`); `401`, `403`, `404` and a body that is not an event stream end the stream with the `RestException`, `204` ends it quietly. In tests, pass a `FakeEventStreamClient` from `package:ar_rest_api_client/testing.dart` as `httpClient` and push events into its connections.
+
 ### Self-signed certificates and the local network
 
 ```dart

@@ -1,3 +1,19 @@
+## 0.0.10
+
+- Server-sent events: `RestApiClient.events(path)` returns a
+  `Stream<ServerSentEvent>` (`data`, `event`, `id`, `retry`, `json`) from a
+  `text/event-stream` response, sent like any request (auth with one
+  refresh after `401`, headers, hooks, rate limit, pinning). It reconnects
+  with `Last-Event-ID` and a growing delay after the connection ends, drops,
+  stays silent for `idleTimeout` or answers `5xx`/`429`; `401`, `403`,
+  `404` and other content types end the stream with the `RestException`,
+  `204` ends it without error. Cancelling the subscription or a
+  `RestCancelToken` closes the connection. Works on the web.
+- `parseServerSentEvents` (WHATWG parsing rules), `ServerSentEvent.encode`
+  and `encodeServerSentEvents`.
+- Testing: `FakeEventStreamClient` answers requests with event streams the
+  test controls (send, close, fail, status codes).
+
 ## 0.0.9
 
 - `DigestAuth` (HTTP Digest, RFC 7616/2617/2069): answers the
