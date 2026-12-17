@@ -1,4 +1,5 @@
-/// Shared REST and WebSocket foundation for Dart API clients.
+/// Shared REST, server-sent events and WebSocket foundation for Dart API
+/// clients.
 ///
 /// The package is the Dart counterpart of the C# `RestApiClientSharp` and is
 /// used by `Print3dServer.Dart` and `LexwareOfficeClient.Dart`. Clients use it
@@ -21,5 +22,7 @@ export 'src/rest_response.dart';
 export 'src/retry_policy.dart';
 export 'src/security/local_network.dart';
 export 'src/security/pinning.dart';
+export 'src/sse/event_source.dart';
+export 'src/sse/server_sent_event.dart';
 export 'src/web_socket/rest_web_socket.dart';
 export 'src/web_socket/web_socket_connection.dart';

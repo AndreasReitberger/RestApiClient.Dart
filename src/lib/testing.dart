@@ -6,6 +6,7 @@
 /// tests only. Do not import it from library code.
 library;
 
+export 'src/testing/fake_event_stream.dart';
 export 'src/testing/fake_web_socket.dart';
 export 'src/testing/fixture.dart';
 export 'src/testing/fixture_client.dart';
