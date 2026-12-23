@@ -28,7 +28,8 @@ class RestApiClient {
   ///
   /// [defaultHeaders] are sent with every request; request headers override
   /// them. [timeout] applies to each attempt until its body has been read
-  /// (for [openStream] until the headers arrived).
+  /// (for [openStream] until the headers arrived). [maxResponseBytes] limits
+  /// the bodies that [send] and [upload] hold in memory.
   new({
     required this.baseUri,
     http.Client? httpClient,
@@ -39,6 +40,7 @@ class RestApiClient {
     this.auth,
     RetryPolicy? retry,
     this.rateLimiter,
+    this.maxResponseBytes = defaultMaxResponseBytes,
   }) : retry = retry ?? RetryPolicy.none,
        _http = httpClient ?? http.Client(),
        _ownsHttpClient = httpClient == null,
@@ -48,6 +50,17 @@ class RestApiClient {
          for (final e in defaultHeaders.entries) e.key.toLowerCase(): e.value,
        }),
        hooks = List.unmodifiable(hooks);
+
+  /// Default of [maxResponseBytes]: 64 MiB.
+  static const int defaultMaxResponseBytes = 64 * 1024 * 1024;
+
+  /// Largest response body in bytes that [send] and [upload] read, `null`
+  /// for no limit.
+  ///
+  /// A larger body stops the transfer with a [RestBadResponseException], so
+  /// a broken or malicious server cannot fill the memory. [download] and
+  /// [openStream] are meant for large files and are not limited.
+  final int? maxResponseBytes;
 
   /// Base URI that request paths are resolved against.
   final Uri baseUri;
@@ -215,8 +228,10 @@ class RestApiClient {
   /// [RestException]. Throws a [RestTimeoutException] when [timeout] (or the
   /// client's default) passes, a [RestUnreachableException] when the server
   /// cannot be reached and a [RestCancelledException] when [cancelToken] is
-  /// cancelled. Failed attempts are repeated according to [retry]; after the
-  /// last attempt its response is returned or its error thrown.
+  /// cancelled. A body larger than [maxResponseBytes] throws a
+  /// [RestBadResponseException]. Failed attempts are repeated according to
+  /// [retry]; after the last attempt its response is returned or its error
+  /// thrown.
   Future<RestResponse> send(
     RestMethod method,
     String path, {
@@ -403,6 +418,9 @@ class RestApiClient {
         null,
       );
       return true;
+    } on RestBadResponseException {
+      // It answered, only with too much.
+      return true;
     } on RestUnreachableException {
       return false;
     } on RestTimeoutException {
@@ -576,7 +594,7 @@ class RestApiClient {
         cancelToken,
         () async {
           final streamed = await _http.send(httpRequest);
-          final bytes = await streamed.stream.toBytes();
+          final bytes = await _readLimited(request, streamed);
           return RestResponse(
             request: request,
             statusCode: streamed.statusCode,
@@ -594,6 +612,28 @@ class RestApiClient {
       if (identical(mapped, error)) rethrow;
       Error.throwWithStackTrace(mapped, stackTrace);
     }
+  }
+
+  /// Reads the body of [response], at most [maxResponseBytes].
+  Future<Uint8List> _readLimited(
+    RestRequest request,
+    http.StreamedResponse response,
+  ) async {
+    final limit = maxResponseBytes;
+    if (limit == null) return await response.stream.toBytes();
+    final builder = BytesBuilder(copy: false);
+    // Throwing inside the loop cancels the subscription and the transfer.
+    await for (final chunk in response.stream) {
+      if (builder.length + chunk.length > limit) {
+        throw RestBadResponseException(
+          request,
+          statusCode: response.statusCode,
+          bodyExcerpt: 'body larger than $limit bytes',
+        );
+      }
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   Future<http.StreamedResponse> _sendRaw(

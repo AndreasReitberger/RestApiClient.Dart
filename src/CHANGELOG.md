@@ -1,3 +1,10 @@
+## 0.0.11
+
+- `RestApiClient.maxResponseBytes` (default 64 MiB, `null` for no limit):
+  `send` and `upload` stop reading a larger response body and throw a
+  `RestBadResponseException`, so a broken or malicious server cannot fill
+  the memory. `download` and `openStream` are not limited.
+
 ## 0.0.10
 
 - Server-sent events: `RestApiClient.events(path)` returns a

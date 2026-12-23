@@ -45,6 +45,64 @@ void main() {
     );
   }
 
+  group('maxResponseBytes', () {
+    late bool stopped;
+    late int sent;
+
+    RestApiClient endless({int? limit = 1000, int chunks = 1 << 20}) {
+      stopped = false;
+      sent = 0;
+      Stream<List<int>> body() async* {
+        try {
+          for (; sent < chunks; sent++) {
+            yield Uint8List(100);
+          }
+        } finally {
+          stopped = true;
+        }
+      }
+
+      return RestApiClient(
+        baseUri: Uri.parse('https://api.example'),
+        maxResponseBytes: limit,
+        retry: RetryPolicy(baseDelay: Duration.zero),
+        httpClient: MockClient.streaming(
+          (_, _) async => http.StreamedResponse(body(), 200),
+        ),
+      );
+    }
+
+    test('stops a larger body and does not repeat the request', () async {
+      final api = endless();
+      await expectLater(
+        api.get('/x'),
+        throwsA(
+          isA<RestBadResponseException>()
+              .having((e) => e.statusCode, 'statusCode', 200)
+              .having((e) => '$e', 'text', contains('1000 bytes')),
+        ),
+      );
+      expect(stopped, isTrue);
+      expect(sent, 10);
+    });
+
+    test('reads a body of exactly the limit', () async {
+      final response = await endless(chunks: 10).get('/x');
+      expect(response.bodyBytes, hasLength(1000));
+    });
+
+    test('null and downloads are not limited', () async {
+      final free = await endless(limit: null, chunks: 20).get('/x');
+      expect(free.bodyBytes, hasLength(2000));
+      final file = await endless(chunks: 20).download('/x');
+      expect(file.bodyBytes, hasLength(2000));
+    });
+
+    test('a server that answers too much is online', () async {
+      expect(await endless().checkOnline(), isTrue);
+    });
+  });
+
   group('resolve', () {
     final api = RestApiClient(baseUri: Uri.parse('https://api.example/v1/'));
 
